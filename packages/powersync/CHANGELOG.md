@@ -1,4 +1,4 @@
-## 2.6.3 (unreleased)
+## 2.6.3
 
 - Fix the pre-expiry token refresh not calling `Authenticator.invalidateCredentials()`, which caused
   caching authenticators to reconnect with a token about to expire.
