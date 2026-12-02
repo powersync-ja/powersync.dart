@@ -2,6 +2,8 @@
 
 - Fix the pre-expiry token refresh not calling `Authenticator.invalidateCredentials()`, which caused
   caching authenticators to reconnect with a token about to expire.
+- Enable `PRAGMA recursive_triggers` on web, matching native platforms and the other PowerSync SDKs.
+  `REPLACE` statements now run `DELETE` triggers for the rows they replace.
 
 ## 2.6.2
 

@@ -6,6 +6,7 @@ import 'package:sqlite_async/web.dart';
 
 import '../../database/encryption_options.dart';
 import '../../web/worker_utils.dart';
+import '../pragmas.dart';
 
 /// PowerSync-specific [WebSqliteOpenFactory].
 ///
@@ -51,6 +52,7 @@ base class WebPowerSyncOpenFactory extends WebSqliteOpenFactory {
     return [
       ...?encryptionOptions?.pragmaStatements(),
       ...super.pragmaStatements(options),
+      ...powerSyncPragmaStatements,
     ];
   }
 }

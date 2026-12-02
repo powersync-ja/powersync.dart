@@ -7,6 +7,7 @@ import 'package:sqlite_async/sqlite_async.dart';
 import 'package:sqlite_async/native.dart';
 
 import '../../database/encryption_options.dart';
+import '../pragmas.dart';
 import 'sqlite3_powersync_init.dart';
 
 var _didInstallExtension = false;
@@ -24,10 +25,7 @@ base class NativePowerSyncOpenFactory extends NativeSqliteOpenFactory {
 
   @override
   List<String> pragmaStatements(SqliteOpenOptions options) {
-    return [
-      ...super.pragmaStatements(options),
-      'PRAGMA recursive_triggers = TRUE',
-    ];
+    return [...super.pragmaStatements(options), ...powerSyncPragmaStatements];
   }
 
   void enableExtension() {
