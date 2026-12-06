@@ -343,6 +343,58 @@ void main() {
     await didEmit;
   });
 
+  test('abort sent right after streamingSync disconnects the client', () async {
+    final handle = createWorkerHandle(
+      connector: _ThrowingBackendConnector().toInternal(db),
+      options: const SyncOptions(retryDelay: Duration(minutes: 1)),
+    );
+
+    // streamingSync waits for the lock name before it posts its request, so
+    // without ordering the abort would reach the worker first.
+    final started = handle.streamingSync();
+    await handle.abort();
+    await started;
+    await pumpEventQueue();
+
+    final syncRunner = syncWorker.requestedSyncTasks.values.single;
+    expect(syncRunner.connections, isEmpty);
+    expect(syncRunner.sync, isNull);
+  });
+
+  test(
+    'finding a new host survives a client whose channel is closed',
+    () async {
+      const options = SyncOptions(retryDelay: Duration(minutes: 1));
+      final first = createWorkerHandle(
+        connector: _ThrowingBackendConnector().toInternal(db),
+        options: options,
+      );
+      await first.streamingSync();
+      final second = createWorkerHandle(
+        connector: _ThrowingBackendConnector().toInternal(db),
+        options: options,
+        applyStatusToDatabase: false,
+      );
+      await second.streamingSync();
+      await pumpEventQueue();
+
+      final syncRunner = syncWorker.requestedSyncTasks.values.single;
+      expect(syncRunner.connections, hasLength(2));
+      final host = syncRunner.databaseHost!;
+      final other = syncRunner.connections.keys.singleWhere((c) => c != host);
+
+      // The host goes away first. While the runner looks for a new host, the
+      // other client's channel is closed too, so pinging it fails right away
+      // instead of timing out.
+      host.markClosed();
+      await other.channel.close();
+      await pumpEventQueue();
+
+      expect(syncRunner.connections, isEmpty);
+      expect(syncRunner.sync, isNull);
+    },
+  );
+
   test('refuses connections of different modes', () async {
     final a = createWorkerHandle(
       connector: InternalConnector(

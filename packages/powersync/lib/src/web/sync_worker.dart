@@ -279,7 +279,7 @@ class SyncRunner {
   }
 
   /// Pings all current [connections], removing those that don't answer in 5s
-  /// (as they are likely closed tabs as well).
+  /// or whose ping fails (as they are likely closed tabs as well).
   ///
   /// Returns the first client that responds (without waiting for others).
   Future<ConnectedClient?> _collectActiveClients() async {
@@ -291,26 +291,26 @@ class SyncRunner {
     final firstResponder = Completer<ConnectedClient?>();
     var pendingRequests = candidates.length;
 
+    void markUnresponsive(ConnectedClient candidate) {
+      pendingRequests--;
+      candidate.markClosed();
+      if (pendingRequests == 0 && !firstResponder.isCompleted) {
+        // No client answered, no connection remains.
+        firstResponder.complete(null);
+      }
+    }
+
     for (final candidate in candidates) {
-      candidate.channel
-          .ping()
-          .then((_) {
-            pendingRequests--;
-            if (!firstResponder.isCompleted) {
-              firstResponder.complete(candidate);
-            }
-          })
-          .timeout(
-            const Duration(seconds: 5),
-            onTimeout: () {
-              pendingRequests--;
-              candidate.markClosed();
-              if (pendingRequests == 0 && !firstResponder.isCompleted) {
-                // All requests have timed out, no connection remains
-                firstResponder.complete(null);
-              }
-            },
-          );
+      candidate.channel.ping().timeout(const Duration(seconds: 5)).then(
+        (_) {
+          pendingRequests--;
+          if (!firstResponder.isCompleted) {
+            firstResponder.complete(candidate);
+          }
+        },
+        // A ping on a closed channel fails instead of timing out.
+        onError: (Object e) => markUnresponsive(candidate),
+      );
     }
 
     return firstResponder.future;
