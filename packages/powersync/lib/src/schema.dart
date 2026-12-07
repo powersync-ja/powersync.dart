@@ -1,8 +1,6 @@
 /// @docImport 'database/powersync_database.dart';
 library;
 
-import 'package:meta/meta.dart';
-
 import 'crud.dart';
 import 'schema_logic.dart';
 
@@ -207,19 +205,18 @@ base class Table extends TableOptions {
        _isDirect = false,
        super(localOnly: false, insertOnly: true);
 
-  /// Creates a direct, managed table.
+  /// Creates a managed table.
   ///
   /// Enabling this flag makes PowerSync store data directly as SQLite rows
   /// instead of using an intermediate view around a JSON store.
   ///
   /// The table is still managed by the PowerSync SDK, which is responsible for
   /// creating, altering and dropping them.
-  /// You can query raw tables like JSON-based tables, and mutations are
+  /// You can query managed tables like managed views, and mutations are
   /// consistently tracked as pending uploads.
   /// For more information on managed tables, see [the documentation](https://docs.powersync.com/client-sdks/advanced/performance-optimization#managed-views-vs-managed-tables).
   ///
-  /// Direct tables are currently in alpha.
-  @experimental
+  /// Managed tables are currently in beta.
   const Table.direct(
     this.name,
     this.columns, {
