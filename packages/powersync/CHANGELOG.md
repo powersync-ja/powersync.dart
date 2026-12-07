@@ -1,4 +1,4 @@
-## 2.6.4 (unreleased)
+## 2.6.4
 
 - Managed tables (the `Table.direct` constructor) are now in [beta](https://docs.powersync.com/resources/feature-status).
 

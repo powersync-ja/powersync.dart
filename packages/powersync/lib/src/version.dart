@@ -1,1 +1,1 @@
-const String libraryVersion = '2.6.3';
+const String libraryVersion = '2.6.4';
