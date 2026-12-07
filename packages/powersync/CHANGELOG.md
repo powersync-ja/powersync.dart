@@ -1,3 +1,7 @@
+## 2.6.4 (unreleased)
+
+- Managed tables (the `Table.direct` constructor) are now in [beta](https://docs.powersync.com/resources/feature-status).
+
 ## 2.6.3
 
 - Fix the pre-expiry token refresh not calling `Authenticator.invalidateCredentials()`, which caused
