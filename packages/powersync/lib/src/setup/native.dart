@@ -1,48 +1,48 @@
 /// After updating this, run `dart tool/update_core_extension_hashes.dart` to
 /// update [assetNameToSha256Hash].
-const releaseVersion = 'v0.5.4';
+const releaseVersion = 'v0.5.5';
 
 const Map<String, String> assetNameToSha256Hash = {
   // start of generated hashes
   'libpowersync_aarch64.android.so':
-      'b8a6846bdc291592cfab42545791c26c028cd1f29d6df17ef1287bb80ea20c77',
+      '8c952edeb485ce6c3ea10999579566da7113954de96113d1fde7d2a240c5cf06',
   'libpowersync_aarch64.ios-sim.dylib':
-      '24374071f4a402482130c37ba158c1440fb63cc9899a4777a4e8e0bbdf895d83',
+      '614c274b2b7bcb89bbab8c6f4d643d361682e8126474b0cfa0666e3f58faf9ac',
   'libpowersync_aarch64.ios.dylib':
-      'fcb8a38ecca8476af3871c4574423fc419e0d8df6ea58736fef1e7f9a5f97fbc',
+      'ec35776fc67d96ccb838c2724677f565c431bb8102b8178dec903840f86525ae',
   'libpowersync_aarch64.linux.so':
-      '9c0fcaff33696c6a250c8a148207c3d7cd6665dcd862150f07452743053edfc6',
+      '351731768e7f65748192d57d8006bc0d24e128d1016e1283804c99581da4345d',
   'libpowersync_aarch64.macos.dylib':
-      'e85ce5ba226e1eb84320737f9bf55f09e6bc9e0e786e1f27acfbc8fac19b813a',
+      'd4e83235fe5136b345ad942a56097c58aa4a86d28949c5a89d458aed4d6929ab',
   'libpowersync_aarch64.tvos-sim.dylib':
-      'a4a13e2c0c4b55d1f0679f4996e855e787a6b193159b23f491373c8609582db0',
+      '672157e4217c32b15b09674f9899adf1ec0ed82f4116df687ae807c16ee2d0f4',
   'libpowersync_aarch64.tvos.dylib':
-      '1242e27219e876e71da2b124409792fe6e5f33a456534d2473bbf03719e8b4b2',
+      '2514f947fe91415621637e3967f6adc81edf776d77251bfbe19ff45523a3c770',
   'libpowersync_armv7.android.so':
-      'f186352bdf5e4885f8f3e8c8c0ad267cbc3c2c6654d6be16cd8aa05fdf99f07d',
+      '575624c2b27229b726cb0350a54269d5910f2073ed751497994ea8f4aa32f462',
   'libpowersync_armv7.linux.so':
-      'b37aa63a5606a1821a3a9c7f817dbb399e5784a97a396f9701a29c8da66cbc5a',
+      '4a54e7d70c293f25bfa15261ae34dd8a745989095f1a5f0cc144df02c630fc78',
   'libpowersync_riscv64gc.linux.so':
-      '96a586ed5a69c1943d192a59bef57745622c6556ee6ea77b8f37518bca33e570',
+      'd9afccd1da2a9a22f600ab24db0299ac8d956474908a9254bb5d104822a311c2',
   'libpowersync_x64.android.so':
-      '09841c99ffa510912613da5356e88b17d16125a94d40574b5c123584e1dfda1b',
+      '605e5107cbda943d61d5460c8262d3574f7ffccff517152bd657b8cae9881cf1',
   'libpowersync_x64.ios-sim.dylib':
-      '8afc3044b97abc13c78a70b951c02d4d8487c47588a614245a1a5e956022c2b8',
+      '353ebd02a7cf152a3b77d287a30723a883cd68159e597e250930f03a46eccad7',
   'libpowersync_x64.linux.so':
-      '6f7598882698302e4fbd12d87a24dd02ec0d1c3e6bd73f1a53aebda23f44cb46',
+      '9593a7f67a7c7291891efd7ddea24e400112ac68aa514092c3df4867b245bdfa',
   'libpowersync_x64.macos.dylib':
-      'c91eaa533d2a30649766a84067d136d975a55c38a3267ef0649c4c0b658e4475',
+      '773e58d74f5e10020919b312184a47f683fa5f1425ef135087b3dcd890e72688',
   'libpowersync_x64.tvos-sim.dylib':
-      'd849116d6d7b5eadf73e1929e114c3e9003895e59659d78f0e1c462530c9e6b8',
+      '8878b08e558291983390f536a2368841f065c681513ddea61504985beb9fc3e0',
   'libpowersync_x86.android.so':
-      '44f2abae43b4369667dfa0b61f5f9cd296c4ef9d8a60bc02c042fef96f02106e',
+      'b53b690e3bbdbaf765139d873f767615d90d32002b73e72e242293a8a6d8a97b',
   'libpowersync_x86.linux.so':
-      'fd749210142e1d4afe159fd36f69f9fc46b25526cb1564b49763952af134eba6',
+      '1ff6b3c32e4c0621ebe4874f6029ec690f696eb565462f0b649b3f32dbdbb438',
   'powersync_aarch64.dll':
-      '09dd3d90ffebd8bba453ff19533a926d0164f751a4fd80cfd0bb1bd16224d779',
+      '7d01976eb36e780adaaae1fcd6f7e97a9a046a1e43c42fef9d9eca2ddfe3d73b',
   'powersync_x64.dll':
-      '9a7fdd69481d0d0429c065efd7430cf12bc2e073998ba2c57471a65731670824',
+      '849aa1ca9bc2fbf11c989aa006e647770fc2a352b031b4ca20eb4d243fa8ad5f',
   'powersync_x86.dll':
-      'b8d94b31cfa93b09fdf4ef7723e321efb36cdedd6eff90e62c09555640c52fea',
+      '3c14595474fdbfb1957e0b0af47cfac57d69ea08bf00926b97319d9db6ee6db6',
   // end of generated hashes
 };
