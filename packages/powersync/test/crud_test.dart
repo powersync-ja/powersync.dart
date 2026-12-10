@@ -375,6 +375,28 @@ void main() {
       expect(remainingTransaction?.crud, hasLength(15));
     });
 
+    test('getUploadQueueStats includes the size of pending changes', () async {
+      var stats = await powersync.getUploadQueueStats(includeSize: true);
+      expect(stats.count, 0);
+      expect(stats.size, 0);
+
+      await powersync.execute(
+        'INSERT INTO assets(id, description) VALUES(?, ?)',
+        [testId, 'x' * 1000],
+      );
+      await powersync.execute('DELETE FROM assets WHERE id = ?', [testId]);
+
+      final rows = await powersync.getAll('SELECT data FROM ps_crud');
+      final expectedSize = rows.fold<int>(
+        0,
+        (size, row) => size + utf8.encode(row['data'] as String).length + 20,
+      );
+
+      stats = await powersync.getUploadQueueStats(includeSize: true);
+      expect(stats.count, 2);
+      expect(stats.size, expectedSize);
+    });
+
     test('include metadata', () async {
       await powersync.updateSchema(
         Schema([
