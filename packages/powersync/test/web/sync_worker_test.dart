@@ -232,6 +232,33 @@ void main() {
     await db.waitForFirstSync();
   });
 
+  test('can disable default streams', () async {
+    final (client, server) = inMemoryServer();
+    final service = MockSyncService();
+    server.mount((r) => service.router(r));
+
+    final handle = createWorkerHandle(
+      connector: TestConnector(
+        () async => PowerSyncCredentials(
+          endpoint: 'http://test.powersync.example.org',
+          token: 'token',
+        ),
+      ).toInternal(db),
+      options: SyncOptions(
+        httpClient: () => client,
+        includeDefaultStreams: false,
+      ),
+    );
+    await handle.streamingSync();
+
+    final request = await service.waitForListener;
+    expect(
+      json.decode(await request.readAsString()),
+      containsPair('streams', containsPair('include_defaults', false)),
+    );
+    await handle.abort();
+  });
+
   test('can use requests mode', () async {
     final (client, server) = inMemoryServer();
     final service = MockSyncService();

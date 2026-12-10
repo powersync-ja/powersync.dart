@@ -99,6 +99,7 @@ class ConnectedClient {
                 ),
               },
               enableDiagnostics: request.diagnostics ?? false,
+              includeDefaultStreams: request.includeDefaultStreams,
             );
 
             final hasAuthenticator = request.hasAuthenticator ?? true;
