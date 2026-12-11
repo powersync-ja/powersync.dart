@@ -5,18 +5,22 @@ import 'package:shelf/shelf.dart' as shelf;
 final Uri mockHttpUri = Uri.parse('https://testing.powersync.com/');
 
 /// Returns a [Client] that can send HTTP requests to the returned
-/// [shelf.Server].
+/// [MockServer].
 ///
 /// The server can be used to serve shelf routes via [shelf.Server.mount].
-(Client, shelf.Server) inMemoryServer() {
-  final server = _MockServer();
+(Client, MockServer) inMemoryServer() {
+  final server = MockServer();
   final client = MockClient.streaming(server.handleRequest);
 
   return (client, server);
 }
 
-final class _MockServer implements shelf.Server {
+final class MockServer implements shelf.Server {
   shelf.Handler? _handler;
+  var _activeRequests = 0;
+
+  /// The number of requests sent to this server that have not been aborted.
+  int get activeRequests => _activeRequests;
 
   @override
   void mount(shelf.Handler handler) {
@@ -41,6 +45,9 @@ final class _MockServer implements shelf.Server {
       Abortable(:final abortTrigger) => abortTrigger,
       _ => null,
     };
+
+    _activeRequests++;
+    cancellationFuture?.whenComplete(() => _activeRequests--);
 
     if (_handler case final endpoint?) {
       final shelfRequest = shelf.Request(

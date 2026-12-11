@@ -25,6 +25,13 @@ import 'stream_utils.dart';
 
 typedef SubscribedStream = ({String name, String parameters});
 
+/// The default for [StreamingSyncImplementation.streamIdleTimeout].
+///
+/// The sync service sends a keepalive line roughly every 20 seconds, so this
+/// is twice that.
+@internal
+const defaultStreamIdleTimeout = Duration(seconds: 40);
+
 /// A superinterface for [StreamingSync] providing methods that can be called
 /// in remote contexts.
 // TODO: Merge this into StreamingSync to reduce platform-specific code when
@@ -71,9 +78,7 @@ class StreamingSyncImplementation implements StreamingSync {
   /// How long the sync stream may go without receiving any data before the
   /// connection is considered broken and the client reconnects. This includes
   /// waiting for the response to start.
-  ///
-  /// The sync service sends a keepalive line roughly every 20 seconds, so this
-  /// defaults to twice that.
+  @visibleForTesting
   final Duration streamIdleTimeout;
 
   CoreSyncStatus? _lastCoreSyncStatus;
@@ -100,7 +105,7 @@ class StreamingSyncImplementation implements StreamingSync {
     Mutex? syncMutex,
     Mutex? crudMutex,
     Logger? logger,
-    this.streamIdleTimeout = const Duration(seconds: 40),
+    this.streamIdleTimeout = defaultStreamIdleTimeout,
 
     /// A unique identifier for this streaming sync implementation
     /// A good value is typically the DB file path which it will mutate when syncing.
@@ -579,29 +584,23 @@ class StreamingSyncImplementation implements StreamingSync {
     }
     final uri = credentials.endpointUri('sync/stream');
 
-    final timedOut = Completer<void>();
-    final request = http.AbortableRequest(
-      'POST',
-      uri,
-      abortTrigger: Future.any([onAbort, timedOut.future]),
-    );
+    final request = http.AbortableRequest('POST', uri, abortTrigger: onAbort);
     _applyCommonHeaders(request, credentials);
     request.headers['Content-Type'] = 'application/json';
     request.headers['Accept'] = '$bson;q=0.9,$ndJson;q=0.8';
 
     request.body = convert.jsonEncode(data);
 
+    // On a timeout, the sync iteration ends with the error, which completes
+    // onAbort and cancels the request.
     final res = await _client
         .send(request)
         .timeout(
           streamIdleTimeout,
-          onTimeout: () {
-            timedOut.complete(); // Cancels the pending request.
-            throw TimeoutException(
-              'No response from the sync service',
-              streamIdleTimeout,
-            );
-          },
+          onTimeout: () => throw TimeoutException(
+            'No response from the sync service',
+            streamIdleTimeout,
+          ),
         );
 
     if (res.statusCode == 401) {

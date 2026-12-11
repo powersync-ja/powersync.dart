@@ -38,7 +38,7 @@ void _declareTests(String name, bool bson) {
     late TestDatabase database;
     late MockSyncService syncService;
     late Logger logger;
-    late Server mockServer;
+    late MockServer mockServer;
 
     var credentialsCallbackCount = 0;
     Future<void> Function(PowerSyncDatabase) uploadData = (db) async {};
@@ -644,6 +644,8 @@ void _declareTests(String name, bool bson) {
         emitsThrough(isSyncStatus(downloadError: isA<TimeoutException>())),
       );
       await reconnect;
+      // The request for the first stream was aborted.
+      expect(mockServer.activeRequests, 1);
     });
 
     test('keeps a quiet sync stream open while keepalives arrive', () async {
@@ -678,6 +680,8 @@ void _declareTests(String name, bool bson) {
         emitsThrough(isSyncStatus(downloadError: isA<TimeoutException>())),
       );
       await syncService.waitForListener;
+      // The request that never got a response was aborted.
+      expect(mockServer.activeRequests, 1);
     });
 
     group('pre-expiry token refresh', () {
