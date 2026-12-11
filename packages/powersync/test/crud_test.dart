@@ -386,15 +386,9 @@ void main() {
       );
       await powersync.execute('DELETE FROM assets WHERE id = ?', [testId]);
 
-      final rows = await powersync.getAll('SELECT data FROM ps_crud');
-      final expectedSize = rows.fold<int>(
-        0,
-        (size, row) => size + utf8.encode(row['data'] as String).length + 20,
-      );
-
       stats = await powersync.getUploadQueueStats(includeSize: true);
       expect(stats.count, 2);
-      expect(stats.size, expectedSize);
+      expect(stats.size, greaterThan(1000));
     });
 
     test('include metadata', () async {

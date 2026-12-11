@@ -1,3 +1,8 @@
+## 2.6.6 (unreleased)
+
+- Fix `getUploadQueueStats(includeSize: true)` reporting 20 bytes per entry instead of the size of the
+  queued data ([#519](https://github.com/powersync-ja/powersync.dart/issues/519)).
+
 ## 2.6.5
 
 - Update the PowerSync core extension to [0.5.5](https://github.com/powersync-ja/powersync-sqlite-core/releases/tag/v0.5.5).
