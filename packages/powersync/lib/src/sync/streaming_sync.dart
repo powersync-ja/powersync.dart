@@ -68,6 +68,13 @@ class StreamingSyncImplementation implements StreamingSync {
 
   final http.Client _client;
 
+  /// How long the sync stream may go without receiving any data before the
+  /// connection is considered broken and the client reconnects.
+  ///
+  /// The sync service sends a keepalive line roughly every 20 seconds, so this
+  /// defaults to twice that.
+  final Duration streamIdleTimeout;
+
   CoreSyncStatus? _lastCoreSyncStatus;
   final StreamController<SyncStatusUpdate> _statusUpdates =
       StreamController.broadcast();
@@ -92,6 +99,7 @@ class StreamingSyncImplementation implements StreamingSync {
     Mutex? syncMutex,
     Mutex? crudMutex,
     Logger? logger,
+    this.streamIdleTimeout = const Duration(seconds: 40),
 
     /// A unique identifier for this streaming sync implementation
     /// A good value is typically the DB file path which it will mutate when syncing.
@@ -877,8 +885,25 @@ final class _ActiveRustStreamingIteration {
       final contentType = response.headers['content-type'];
       final isBson = contentType == 'application/vnd.powersync.bson-stream';
 
-      yield* (isBson ? response.stream.bsonDocuments : response.stream.lines)
-          .map(ReceivedLine.new);
+      // Without an idle timeout, a connection that stops delivering data
+      // without being closed (e.g. after a network change) would keep the
+      // client waiting forever.
+      final timeout = sync.streamIdleTimeout;
+      final bytes = response.stream.timeout(
+        timeout,
+        onTimeout: (sink) {
+          sink
+            ..addError(
+              TimeoutException(
+                'No data received from the sync service',
+                timeout,
+              ),
+            )
+            ..close();
+        },
+      );
+
+      yield* (isBson ? bytes.bsonDocuments : bytes.lines).map(ReceivedLine.new);
       yield ConnectionEvent.end;
     });
   }

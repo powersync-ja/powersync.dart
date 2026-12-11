@@ -632,6 +632,20 @@ void _declareTests(String name, bool bson) {
       expect(credentialsCallbackCount, 2);
     });
 
+    test('reconnects when the sync stream stops sending data', () async {
+      database.syncStreamIdleTimeout = const Duration(milliseconds: 500);
+      final status = await waitForConnection(expectNoWarnings: false);
+
+      // The connection stays open, but no more lines arrive on it.
+      final reconnect = syncService.waitForReconnect();
+
+      await expectLater(
+        status,
+        emitsThrough(isSyncStatus(downloadError: isA<TimeoutException>())),
+      );
+      await reconnect;
+    });
+
     group('pre-expiry token refresh', () {
       // A retry delay far exceeding the reconnect timeout, so that the tests
       // fail if the client only reconnects after treating the refresh as an

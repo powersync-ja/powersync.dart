@@ -184,6 +184,7 @@ final class TestCustomCheckpointConnector extends TestConnector
 /// exposed by the mixin.
 final class TestDatabase extends BasePowerSyncDatabase {
   Client? httpClient;
+  Duration? syncStreamIdleTimeout;
 
   TestDatabase({
     required super.database,
@@ -215,6 +216,7 @@ final class TestDatabase extends BasePowerSyncDatabase {
         'ps_crud',
       ], throttle: const Duration(milliseconds: 10)),
       activeSubscriptions: initiallyActiveStreams,
+      streamIdleTimeout: syncStreamIdleTimeout ?? const Duration(seconds: 40),
     );
     impl.statusUpdates.listen((update) {
       setStatus(update.applyTo(currentStatus));
