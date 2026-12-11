@@ -455,7 +455,7 @@ abstract base class PowerSyncDatabase extends SqliteConnection {
   }) async {
     if (includeSize) {
       final row = await getOptional(
-        'SELECT SUM(cast(data as blob) + 20) as size, count(*) as count FROM ps_crud',
+        'SELECT SUM(length(cast(data as blob)) + 20) as size, count(*) as count FROM ps_crud',
       );
       return UploadQueueStats(
         count: row?['count'] as int? ?? 0,
