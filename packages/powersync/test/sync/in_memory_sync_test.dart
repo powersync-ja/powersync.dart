@@ -646,6 +646,40 @@ void _declareTests(String name, bool bson) {
       await reconnect;
     });
 
+    test('keeps a quiet sync stream open while keepalives arrive', () async {
+      database.syncStreamIdleTimeout = const Duration(milliseconds: 500);
+      await waitForConnection();
+
+      // More than twice the timeout without sync data, but with a keepalive
+      // every 200ms. A timeout would log a warning and fail the test.
+      for (var i = 0; i < 6; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 200));
+        syncService.addKeepAlive();
+      }
+
+      expect(database.currentStatus.connected, isTrue);
+      expect(database.currentStatus.downloadError, isNull);
+    });
+
+    test('reconnects when the sync service never responds', () async {
+      database.syncStreamIdleTimeout = const Duration(milliseconds: 500);
+      // The first request gets no response at all, not even headers.
+      syncService.beforeStreamResponse = () {
+        syncService.beforeStreamResponse = null;
+        return Completer<void>().future;
+      };
+
+      final status = StreamQueue(database.statusStream);
+      addTearDown(status.cancel);
+      await connect();
+
+      await expectLater(
+        status,
+        emitsThrough(isSyncStatus(downloadError: isA<TimeoutException>())),
+      );
+      await syncService.waitForListener;
+    });
+
     group('pre-expiry token refresh', () {
       // A retry delay far exceeding the reconnect timeout, so that the tests
       // fail if the client only reconnects after treating the refresh as an

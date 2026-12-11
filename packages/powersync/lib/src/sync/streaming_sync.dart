@@ -69,7 +69,8 @@ class StreamingSyncImplementation implements StreamingSync {
   final http.Client _client;
 
   /// How long the sync stream may go without receiving any data before the
-  /// connection is considered broken and the client reconnects.
+  /// connection is considered broken and the client reconnects. This includes
+  /// waiting for the response to start.
   ///
   /// The sync service sends a keepalive line roughly every 20 seconds, so this
   /// defaults to twice that.
@@ -578,14 +579,30 @@ class StreamingSyncImplementation implements StreamingSync {
     }
     final uri = credentials.endpointUri('sync/stream');
 
-    final request = http.AbortableRequest('POST', uri, abortTrigger: onAbort);
+    final timedOut = Completer<void>();
+    final request = http.AbortableRequest(
+      'POST',
+      uri,
+      abortTrigger: Future.any([onAbort, timedOut.future]),
+    );
     _applyCommonHeaders(request, credentials);
     request.headers['Content-Type'] = 'application/json';
     request.headers['Accept'] = '$bson;q=0.9,$ndJson;q=0.8';
 
     request.body = convert.jsonEncode(data);
 
-    final res = await _client.send(request);
+    final res = await _client
+        .send(request)
+        .timeout(
+          streamIdleTimeout,
+          onTimeout: () {
+            timedOut.complete(); // Cancels the pending request.
+            throw TimeoutException(
+              'No response from the sync service',
+              streamIdleTimeout,
+            );
+          },
+        );
 
     if (res.statusCode == 401) {
       await authenticator.prefetchCredentials(
