@@ -135,6 +135,7 @@ extension type StartSynchronization._(JSObject _) implements JSObject {
     bool? customHttpClient,
     int? checkpointModeRequestsDelay,
     bool? diagnostics,
+    bool? includeDefaultStreams,
     required bool hasAuthenticator,
     required bool hasUploader,
   });
@@ -151,6 +152,7 @@ extension type StartSynchronization._(JSObject _) implements JSObject {
   external bool? get customHttpClient;
   external int? checkpointModeRequestsDelay;
   external bool? diagnostics;
+  external bool? get includeDefaultStreams;
   external bool? get hasAuthenticator;
   external bool? get hasUploader;
 }
@@ -593,6 +595,7 @@ final class WorkerCommunicationChannel {
             _ => null,
           },
           diagnostics: options.source.enableDiagnostics,
+          includeDefaultStreams: options.source.includeDefaultStreams,
           hasAuthenticator: connector.authenticator != null,
           hasUploader: connector.uploader != null,
         ),
