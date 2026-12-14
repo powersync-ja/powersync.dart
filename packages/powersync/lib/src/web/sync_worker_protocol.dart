@@ -341,6 +341,14 @@ final class WorkerCommunicationChannel {
   @visibleForTesting
   late final Future<String> lockName = _acquireLock();
 
+  /// Completes once the latest [startSynchronization] request has been posted
+  /// (or has failed before that).
+  ///
+  /// [startSynchronization] has to wait for [lockName] before it can post its
+  /// request, so an [abortSynchronization] called right after it would reach
+  /// the worker first and leave the client registered.
+  Future<void> _startSynchronizationPosted = Future.value();
+
   final MessagePort port;
   final FutureOr<(JSAny?, JSArray?)> Function(
     SyncWorkerMessageType type,
@@ -566,6 +574,34 @@ final class WorkerCommunicationChannel {
     List<SubscribedStream> streams,
     bool customHttpClient,
   ) async {
+    final posted = Completer<void>.sync();
+    _startSynchronizationPosted = posted.future;
+    final Future<JSAny?> completion;
+    try {
+      completion = _postStartSynchronization(
+        databaseName,
+        connector,
+        options,
+        schema,
+        streams,
+        customHttpClient,
+        await lockName,
+      );
+    } finally {
+      posted.complete();
+    }
+    await completion;
+  }
+
+  Future<JSAny?> _postStartSynchronization(
+    String databaseName,
+    InternalConnector connector,
+    ResolvedSyncOptions options,
+    Schema schema,
+    List<SubscribedStream> streams,
+    bool customHttpClient,
+    String lockName,
+  ) {
     final (id, completion) = _newRequest();
     port.postMessage(
       SyncWorkerMessage(
@@ -585,7 +621,7 @@ final class WorkerCommunicationChannel {
             null => null,
             final appMetadata => jsonEncode(appMetadata),
           },
-          lockName: await lockName,
+          lockName: lockName,
           customHttpClient: customHttpClient,
           checkpointModeRequestsDelay: switch (options.checkpointMode) {
             RequestsCheckpointMode(:final retryDelay) =>
@@ -598,7 +634,7 @@ final class WorkerCommunicationChannel {
         ),
       ),
     );
-    await completion;
+    return completion;
   }
 
   Future<void> updateSubscriptions(List<SubscribedStream> streams) async {
@@ -614,6 +650,8 @@ final class WorkerCommunicationChannel {
   }
 
   Future<void> abortSynchronization() async {
+    // Don't overtake a start request that is still waiting to be posted.
+    await _startSynchronizationPosted;
     await _numericRequest(SyncWorkerMessageType.abortSynchronization);
   }
 
