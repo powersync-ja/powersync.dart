@@ -27,6 +27,9 @@ final class MockSyncService {
   var amountOfCheckpointRequests = 0;
   Future<void> Function()? beforeCheckpointRequestResponse;
 
+  /// Awaited before a sync stream request gets its response.
+  Future<void> Function()? beforeStreamResponse;
+
   final _checkpointRequests = StreamController<void>.broadcast();
 
   MockSyncService({this.useBson = false}) {
@@ -39,6 +42,7 @@ final class MockSyncService {
           throw "Want to serve bson, but client doesn't accept it";
         }
 
+        await beforeStreamResponse?.call();
         _listener.complete(request);
         // Respond immediately with a stream
         final bytes = controller.stream.map((line) {

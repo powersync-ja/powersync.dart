@@ -38,7 +38,7 @@ void _declareTests(String name, bool bson) {
     late TestDatabase database;
     late MockSyncService syncService;
     late Logger logger;
-    late Server mockServer;
+    late MockServer mockServer;
 
     var credentialsCallbackCount = 0;
     Future<void> Function(PowerSyncDatabase) uploadData = (db) async {};
@@ -630,6 +630,58 @@ void _declareTests(String name, bool bson) {
       final nextRequest = await syncService.waitForListener;
       expect(nextRequest.headers['Authorization'], 'Token token2');
       expect(credentialsCallbackCount, 2);
+    });
+
+    test('reconnects when the sync stream stops sending data', () async {
+      database.syncStreamIdleTimeout = const Duration(milliseconds: 500);
+      final status = await waitForConnection(expectNoWarnings: false);
+
+      // The connection stays open, but no more lines arrive on it.
+      final reconnect = syncService.waitForReconnect();
+
+      await expectLater(
+        status,
+        emitsThrough(isSyncStatus(downloadError: isA<TimeoutException>())),
+      );
+      await reconnect;
+      // The request for the first stream was aborted.
+      expect(mockServer.activeRequests, 1);
+    });
+
+    test('keeps a quiet sync stream open while keepalives arrive', () async {
+      database.syncStreamIdleTimeout = const Duration(milliseconds: 500);
+      await waitForConnection();
+
+      // More than twice the timeout without sync data, but with a keepalive
+      // every 200ms. A timeout would log a warning and fail the test.
+      for (var i = 0; i < 6; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 200));
+        syncService.addKeepAlive();
+      }
+
+      expect(database.currentStatus.connected, isTrue);
+      expect(database.currentStatus.downloadError, isNull);
+    });
+
+    test('reconnects when the sync service never responds', () async {
+      database.syncStreamIdleTimeout = const Duration(milliseconds: 500);
+      // The first request gets no response at all, not even headers.
+      syncService.beforeStreamResponse = () {
+        syncService.beforeStreamResponse = null;
+        return Completer<void>().future;
+      };
+
+      final status = StreamQueue(database.statusStream);
+      addTearDown(status.cancel);
+      await connect();
+
+      await expectLater(
+        status,
+        emitsThrough(isSyncStatus(downloadError: isA<TimeoutException>())),
+      );
+      await syncService.waitForListener;
+      // The request that never got a response was aborted.
+      expect(mockServer.activeRequests, 1);
     });
 
     group('pre-expiry token refresh', () {
