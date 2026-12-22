@@ -88,7 +88,7 @@ void main() {
         ),
       ),
     );
-    await handle.streamingSync();
+    await handle.startSynchronization();
     await hasError;
 
     expect(
@@ -132,7 +132,7 @@ void main() {
       ),
     );
 
-    await handle.streamingSync();
+    await handle.startSynchronization();
     await didRequestCredentials.future;
     await pumpEventQueue();
 
@@ -158,7 +158,7 @@ void main() {
       ),
     );
 
-    await handle.streamingSync();
+    await handle.startSynchronization();
     await didRequestCredentials.future;
     await handle.abort();
     await expectLater(didAbort.future, completes);
@@ -173,7 +173,7 @@ void main() {
       options: options,
     );
     final statusChanges = StreamQueue(db.statusStream);
-    await first.streamingSync();
+    await first.startSynchronization();
 
     await expectLater(
       statusChanges,
@@ -197,7 +197,7 @@ void main() {
       applyStatusToDatabase: false,
     );
     final initialUpdate = second.statusUpdates.first;
-    await second.streamingSync();
+    await second.startSynchronization();
 
     final status = (await initialUpdate).applyTo(
       const SyncStatus.uninitialized(),
@@ -228,7 +228,7 @@ void main() {
       ).toInternal(db),
       options: SyncOptions(httpClient: () => client),
     );
-    await handle.streamingSync();
+    await handle.startSynchronization();
     await db.waitForFirstSync();
   });
 
@@ -249,7 +249,7 @@ void main() {
         includeDefaultStreams: false,
       ),
     );
-    await handle.streamingSync();
+    await handle.startSynchronization();
 
     final request = await service.waitForListener;
     expect(
@@ -276,7 +276,7 @@ void main() {
         checkpointMode: CheckpointMode.requests(),
       ),
     );
-    await handle.streamingSync();
+    await handle.startSynchronization();
 
     await service.waitForCheckpointRequest(
       () => service.amountOfCheckpointRequests > 0,
@@ -313,7 +313,7 @@ void main() {
         checkpointMode: CheckpointMode.requests(),
       ),
     );
-    await handle.streamingSync();
+    await handle.startSynchronization();
     await didRequestCheckpoint.future;
     await handle.abort();
   });
@@ -333,7 +333,7 @@ void main() {
       options: SyncOptions(httpClient: () => client, enableDiagnostics: true),
     );
 
-    await handle.streamingSync();
+    await handle.startSynchronization();
     await service.waitForListener;
     final didEmit = expectLater(
       handle.diagnostics.map(json.decode),
@@ -434,13 +434,13 @@ void main() {
         null,
       ),
     );
-    await a.streamingSync();
+    await a.startSynchronization();
 
     final b = createWorkerHandle(
       connector: InternalConnector(null, _MockUploader(() async {})),
     );
     expect(
-      b.streamingSync(),
+      b.startSynchronization(),
       throwsA(
         isA<Object>().having(
           (e) => e.toString(),

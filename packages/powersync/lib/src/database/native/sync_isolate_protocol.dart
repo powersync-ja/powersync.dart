@@ -27,6 +27,9 @@ enum SyncIsolateToClientMessageType {
 
   /// The sync isolate is ready to take commands, payload is a
   /// [SyncIsolatePort].
+  ///
+  /// The isolate doesn't start syncing before it receives a
+  /// [ClientToSyncIsolateMessageType.startSync] message.
   init,
 
   /// Upload the CRUD queue, payload is a ([PortCompleter], `int abortToken`)
@@ -65,6 +68,10 @@ enum SyncIsolateToClientMessageType {
 }
 
 enum ClientToSyncIsolateMessageType {
+  /// The sync isolate should start syncing, payload is a [PortCompleter] that
+  /// is completed once the sync client stops.
+  startSync,
+
   /// Active Sync Stream subscriptions referenced in the app have changed,
   /// payload is a list of [SubscribedStream]s.
   changedSubscriptions,
@@ -88,6 +95,10 @@ extension type SyncIsolatePort(SendPort port) {
     port.send((type, payload));
   }
 
+  void startSync(PortCompleter<void> completer) {
+    send(ClientToSyncIsolateMessageType.startSync, completer);
+  }
+
   void sendChangedSubscriptions(List<SubscribedStream> streams) {
     send(ClientToSyncIsolateMessageType.changedSubscriptions, streams);
   }
@@ -103,6 +114,8 @@ extension type SyncIsolatePort(SendPort port) {
   void requestCheckpoint(PortCompleter<Int64> completer) {
     send(ClientToSyncIsolateMessageType.requestCheckpoint, completer);
   }
+
+  static const closeNotification = 'didClose';
 }
 
 /// Sync isolate view over a [SendPort] used to send messages to a client

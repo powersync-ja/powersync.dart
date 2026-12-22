@@ -32,28 +32,36 @@ typedef SubscribedStream = ({String name, String parameters});
 @internal
 const defaultStreamIdleTimeout = Duration(seconds: 40);
 
-/// A superinterface for [StreamingSync] providing methods that can be called
-/// in remote contexts.
-// TODO: Merge this into StreamingSync to reduce platform-specific code when
-// managing sync clients.
-abstract interface class RemoteStreamingSyncHandle {
-  Future<Int64> requestCheckpoint();
+/// A sync client that, once started with [streamingSync], keeps the local
+/// database in sync with the PowerSync service.
+///
+/// Implementations may run the actual sync process in another context (like
+/// a background isolate or a shared web worker), this interface describes both
+/// the local [StreamingSyncImplementation] and RPC targets.
+abstract interface class StreamingSync {
+  /// Updates to the sync status that should be applied to the database.
+  Stream<SyncStatusUpdate> get statusUpdates;
 
   /// Forwarded serialized diagnostic events from the core extension.
   ///
   /// These are ony emitted when [SyncOptions.enableDiagnostics] is enabled.
   Stream<String> get diagnostics;
-}
 
-abstract interface class StreamingSync implements RemoteStreamingSyncHandle {
-  Stream<SyncStatusUpdate> get statusUpdates;
-
+  /// Starts syncing.
+  ///
+  /// This may be called at most once per sync client instance, and not after
+  /// [abort] was called.
+  ///
+  /// The returned future completes once this client stops syncing, either
+  /// because [abort] was called or because the client failed unrecoverably.
   Future<void> streamingSync();
 
   /// Close any active streams.
   Future<void> abort();
 
   void updateSubscriptions(List<SubscribedStream> streams);
+
+  Future<Int64> requestCheckpoint();
 }
 
 @internal
@@ -86,7 +94,8 @@ class StreamingSyncImplementation implements StreamingSync {
       StreamController.broadcast();
   final CheckpointStateSignals _checkpointState = CheckpointStateSignals();
 
-  AbortController? _abort;
+  final AbortController _abort = AbortController();
+  var _didRequestSync = false;
 
   final Mutex syncMutex, crudMutex;
   final StreamController<SyncEvent> _nonLineSyncEvents =
@@ -131,12 +140,15 @@ class StreamingSyncImplementation implements StreamingSync {
 
   @override
   Future<void> abort() async {
-    // If streamingSync() hasn't been called yet, _abort will be null.
-    if (_abort case final abort?) {
+    final runAbort = _abort.abort();
+
+    // If no sync request has ever been started, there's nothing to complete the
+    // abort.
+    if (_didRequestSync) {
       _internalCrudTriggerController.close();
 
       await (
-        abort.abort(),
+        runAbort,
         // If a sync iteration is active, the control flow to abort is:
         //
         //  1. We close the non-line sync event stream here.
@@ -167,8 +179,8 @@ class StreamingSyncImplementation implements StreamingSync {
 
   @override
   Future<void> streamingSync() async {
-    assert(_abort == null);
-    final abort = _abort = AbortController();
+    assert(!_didRequestSync && !_abort.aborted);
+    _didRequestSync = true;
 
     try {
       await _resolveClientId();
@@ -179,26 +191,26 @@ class StreamingSyncImplementation implements StreamingSync {
       Future<void>? uploadTask;
 
       if (uploader != null) {
-        uploadTask = _crudLoop(abort, uploader);
+        uploadTask = _crudLoop(uploader);
       } else if (authenticator != null) {
-        uploadTask = _requestTargetCheckpointOnce(authenticator, abort);
+        uploadTask = _requestTargetCheckpointOnce(authenticator, _abort);
       }
 
       await [
         if (uploadTask != null)
           uploadTask.onError((Object error, StackTrace stackTrace) {
-            if (abort.isAbortException(error)) return;
+            if (_abort.isAbortException(error)) return;
 
             logger.warning('Error in crud upload loop', error, stackTrace);
           }),
         if (authenticator != null) ...[
-          _downloadLoop(abort, authenticator),
-          _repostUnacknowledgedCheckpointRequests(authenticator, abort),
+          _downloadLoop(authenticator),
+          _repostUnacknowledgedCheckpointRequests(authenticator),
         ],
       ].wait;
     } finally {
       _checkpointState.disconnect();
-      abort.completeAbort();
+      _abort.completeAbort();
     }
   }
 
@@ -217,7 +229,7 @@ class StreamingSyncImplementation implements StreamingSync {
     // Tie the request to the active sync iteration, so that disconnecting
     // aborts it instead of waiting for the service to respond.
     final abort = _abort;
-    if (abort == null || abort.aborted) {
+    if (abort.aborted) {
       throw checkpoint.disconnected;
     }
 
@@ -239,22 +251,19 @@ class StreamingSyncImplementation implements StreamingSync {
     return (_clientId ??= await adapter.getClientId());
   }
 
-  Future<void> _downloadLoop(
-    AbortController abort,
-    InternalAuthenticator authenticator,
-  ) async {
-    while (!abort.aborted) {
+  Future<void> _downloadLoop(InternalAuthenticator authenticator) async {
+    while (!_abort.aborted) {
       var delayNextIteration = false;
 
       try {
         // Protect sync iterations with exclusivity (if a valid Mutex is provided)
         final (:immediateRestart) = await syncMutex.lock(
-          () => _rustStreamingSyncIteration(abort, authenticator),
-          abortTrigger: _delayRetry(abort),
+          () => _rustStreamingSyncIteration(_abort, authenticator),
+          abortTrigger: _delayRetry(_abort),
         );
         delayNextIteration = !immediateRestart;
       } catch (e, stacktrace) {
-        if (abort.isAbortException(e)) {
+        if (_abort.isAbortException(e)) {
           // Explicit abort requested - ignore. Example error:
           // ClientException: Connection closed while receiving data, uri=http://localhost:8080/sync/stream
           return;
@@ -268,8 +277,8 @@ class StreamingSyncImplementation implements StreamingSync {
 
       // On error, wait a little before retrying
       // When aborting, don't wait
-      if (!abort.aborted && delayNextIteration) {
-        await abort.scoped((onAbort) {
+      if (!_abort.aborted && delayNextIteration) {
+        await _abort.scoped((onAbort) {
           final (retryDelay, completeEarly) = _delayOr(_retryDelay);
           onAbort.whenComplete(completeEarly);
           _checkpointState.waitForCheckpointWaiter().whenComplete(
@@ -282,10 +291,7 @@ class StreamingSyncImplementation implements StreamingSync {
     }
   }
 
-  Future<void> _crudLoop(
-    AbortController abort,
-    InternalMutationUploader uploader,
-  ) async {
+  Future<void> _crudLoop(InternalMutationUploader uploader) async {
     // Trigger a CRUD upload whenever the upstream trigger fires
     // as-well-as whenever the sync stream reconnects.
     // This has the potential (in rare cases) to affect the crudThrottleTime,
@@ -297,20 +303,17 @@ class StreamingSyncImplementation implements StreamingSync {
       _internalCrudTriggerController.stream,
     ])) {
       await crudMutex.lock(
-        () => _crudUploadIteration(abort, uploader),
-        abortTrigger: _delayRetry(abort),
+        () => _crudUploadIteration(uploader),
+        abortTrigger: _delayRetry(_abort),
       );
     }
   }
 
-  Future<void> _crudUploadIteration(
-    AbortController abort,
-    InternalMutationUploader uploader,
-  ) async {
+  Future<void> _crudUploadIteration(InternalMutationUploader uploader) async {
     // Keep track of the first item in the CRUD queue for the last `uploadCrud` iteration.
     CrudEntry? checkedCrudItem;
 
-    while (!abort.aborted) {
+    while (!_abort.aborted) {
       var didCompleteUpload = false;
 
       try {
@@ -331,7 +334,7 @@ class StreamingSyncImplementation implements StreamingSync {
           }
 
           checkedCrudItem = nextCrudItem;
-          await abort.scoped(uploader.upload);
+          await _abort.scoped(uploader.upload);
           _emitStatusUpdate(
             SyncStatusUpdate(uploadError: SyncStatusUpdate.resetSentinel),
           );
@@ -341,20 +344,20 @@ class StreamingSyncImplementation implements StreamingSync {
           if (connector.authenticator case final authenticator?) {
             didCompleteUpload = await _updateTargetCheckpointRequest(
               authenticator,
-              abort,
+              _abort,
             );
           }
           break;
         }
       } catch (e, stacktrace) {
         checkedCrudItem = null;
-        if (abort.isAbortException(e)) {
+        if (_abort.isAbortException(e)) {
           return;
         }
 
         logger.warning('Data upload error', e, stacktrace);
         _emitStatusUpdate(SyncStatusUpdate(uploadError: e));
-        await _delayRetry(abort);
+        await _delayRetry(_abort);
 
         if (connector.authenticator != null &&
             _lastCoreSyncStatus?.connected != true) {
@@ -370,7 +373,7 @@ class StreamingSyncImplementation implements StreamingSync {
       } finally {
         _emitStatusUpdate(SyncStatusUpdate(uploading: false));
 
-        if (!abort.aborted && didCompleteUpload) {
+        if (!_abort.aborted && didCompleteUpload) {
           _nonLineSyncEvents.add(const UploadCompleted());
         }
       }
@@ -626,7 +629,6 @@ class StreamingSyncImplementation implements StreamingSync {
   /// a cheap no-op.
   Future<void> _repostUnacknowledgedCheckpointRequests(
     InternalAuthenticator authenticator,
-    AbortController abort,
   ) async {
     final Duration retryDelay;
     switch (options.checkpointMode) {
@@ -636,9 +638,9 @@ class StreamingSyncImplementation implements StreamingSync {
         return;
     }
 
-    while (!abort.aborted) {
+    while (!_abort.aborted) {
       try {
-        await abort.scoped((abortSignal) {
+        await _abort.scoped((abortSignal) {
           return _repostCurrentCheckpointRequestAfterDelay(
             authenticator,
             retryDelay,
@@ -646,10 +648,10 @@ class StreamingSyncImplementation implements StreamingSync {
           );
         });
       } catch (e, s) {
-        if (abort.aborted) return;
+        if (_abort.aborted) return;
 
         logger.warning('Error retrying checkpoint request', e, s);
-        await _delayRetry(abort, retryDelay);
+        await _delayRetry(_abort);
       }
     }
   }

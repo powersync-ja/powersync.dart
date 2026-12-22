@@ -367,6 +367,8 @@ final class WorkerCommunicationChannel {
 
   Future<void> get closed => _closed.future;
 
+  bool get isClosed => _closed.isCompleted;
+
   WorkerCommunicationChannel({
     required this.port,
     required this.requestHandler,

@@ -10,7 +10,6 @@ import 'package:meta/meta.dart';
 import 'package:sqlite3/common.dart';
 import 'package:sqlite_async/sqlite_async.dart';
 
-import '../abort_controller.dart';
 import '../connector.dart';
 import '../crud.dart';
 import '../devtools/devtools.dart' as devtools;
@@ -356,7 +355,7 @@ abstract base class PowerSyncDatabase extends SqliteConnection {
     );
   }
 
-  /// Internal method to establish a sync client connection.
+  /// Internal method to create a sync client for this database.
   ///
   /// This method will always be wrapped in an exclusive mutex through the
   /// [connect] method and should not be called elsewhere.
@@ -364,13 +363,10 @@ abstract base class PowerSyncDatabase extends SqliteConnection {
   /// active, so the method should not call [disconnect] itself.
   @protected
   @internal
-  Future<RemoteStreamingSyncHandle> connectInternal({
+  Future<StreamingSync> openSyncClient({
     required InternalConnector connector,
     required ResolvedSyncOptions options,
     required List<SubscribedStream> initiallyActiveStreams,
-    required Stream<List<SubscribedStream>> activeStreams,
-    required AbortController abort,
-    required Zone asyncWorkZone,
   });
 
   /// Close the sync connection.
