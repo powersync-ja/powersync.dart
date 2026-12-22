@@ -303,6 +303,10 @@ final class _IsolateSyncHandle implements StreamingSync {
       pending.complete();
     }
     _pendingConnectorCalls.clear();
+
+    if (_isolatePort case final port?) {
+      Isolate.current.removeOnExitListener(port.port);
+    }
   }
 }
 

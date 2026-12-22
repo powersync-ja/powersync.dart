@@ -165,6 +165,14 @@ final class ConnectionManager {
 
     // If the sync encounters a failure without being aborted, retry
     retryHandler = Zone.current.bindCallback(() async {
+      if (!thisConnectAborter.aborted) {
+        // Client stopped unexpectedly, wait a bit before retrying.
+        final delay = Completer<void>();
+        final timer = Timer(options.retryDelay, delay.complete);
+        await Future.any([delay.future, thisConnectAborter.onAbort]);
+        timer.cancel();
+      }
+
       _activeGroup.syncConnectMutex.lock(() async {
         _subscriptionsChanged?.close();
         _subscriptionsChanged = null;

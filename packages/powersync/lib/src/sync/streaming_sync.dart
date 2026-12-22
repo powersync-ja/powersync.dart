@@ -651,7 +651,7 @@ class StreamingSyncImplementation implements StreamingSync {
         if (_abort.aborted) return;
 
         logger.warning('Error retrying checkpoint request', e, s);
-        await _delayRetry(_abort);
+        await _delayRetry(_abort, retryDelay);
       }
     }
   }
