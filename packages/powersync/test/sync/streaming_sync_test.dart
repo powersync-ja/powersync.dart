@@ -4,18 +4,20 @@ library;
 // TODO setup hybrid server
 import 'dart:async';
 import 'dart:convert';
+import 'dart:developer';
+import 'dart:isolate';
 import 'dart:math';
 
 import 'package:async/async.dart';
 import 'package:logging/logging.dart';
 import 'package:powersync/powersync.dart';
-import 'package:powersync/src/abort_controller.dart';
 import 'package:powersync/src/connector.dart';
 import 'package:powersync/src/database/native/native_powersync_database.dart';
 import 'package:powersync/src/sync/options.dart';
 import 'package:sqlite_async/sqlite_async.dart';
 import 'package:shelf/shelf.dart';
 import 'package:test/test.dart';
+import 'package:vm_service/vm_service_io.dart';
 
 import '../server/sync_server/in_memory_sync_server.dart';
 import '../test_server.dart';
@@ -373,8 +375,7 @@ void main() {
       final server = await createServer(mockSyncService: service);
 
       final db = await testUtils.setupPowerSync(path: path);
-      final abort = AbortController();
-      final sync = await (db as NativePowerSyncDatabase).connectInternal(
+      final sync = await (db as NativePowerSyncDatabase).openSyncClient(
         connector: TestConnector(() async {
           return PowerSyncCredentials(
             endpoint: server.endpoint,
@@ -383,10 +384,11 @@ void main() {
         }).toInternal(db),
         options: ResolvedSyncOptions(SyncOptions(enableDiagnostics: true)),
         initiallyActiveStreams: [],
-        activeStreams: Stream.empty(),
-        abort: abort,
-        asyncWorkZone: Zone.current,
       );
+      sync.statusUpdates.listen((update) {
+        db.setStatus(update.applyTo(db.currentStatus));
+      });
+      final syncDone = sync.streamingSync();
 
       final didEmit = expectLater(
         sync.diagnostics.map(json.decode),
@@ -419,7 +421,8 @@ void main() {
         ..addLine(checkpointComplete(lastOpId: '1'));
 
       await db.waitForFirstSync();
-      await abort.abort();
+      await sync.abort();
+      await syncDone;
       await didEmit;
     });
 
@@ -472,7 +475,83 @@ void main() {
       await didUplod.future;
       expect(receivedRequests, isZero);
     });
+
+    test('stops sync isolate when owning isolate exits', () async {
+      // Connect to our own VM service to inspect running isolates, enabling
+      // the service if the test runner didn't.
+      var info = await Service.getInfo();
+      if (info.serverWebSocketUri == null) {
+        info = await Service.controlWebServer(
+          enable: true,
+          silenceOutput: true,
+        );
+        addTearDown(() => Service.controlWebServer(enable: false));
+      }
+      final vmService = await vmServiceConnectUri(
+        info.serverWebSocketUri!.toString(),
+      );
+      addTearDown(vmService.dispose);
+
+      Future<List<String>> isolateNames() async {
+        final vm = await vmService.getVM();
+        return [for (final isolate in vm.isolates!) isolate.name!];
+      }
+
+      final service = MockSyncService();
+      final server = await createServer(mockSyncService: service);
+      addTearDown(server.close);
+
+      const ownerName = 'sync isolate owner';
+      final syncIsolateName = 'Sync $path';
+
+      final owner = await Isolate.spawn(_connectInIsolate, (
+        path,
+        server.endpoint,
+      ), debugName: ownerName);
+
+      // Wait for the sync isolate to connect.
+      while (server.connectionCount != 1) {
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      }
+      expect(await isolateNames(), containsAll([ownerName, syncIsolateName]));
+
+      owner.kill(priority: Isolate.immediate);
+
+      // Killing the owner should eventually stop the sync isolate. This doesn't
+      // happen synchronously though, it shuts down gracefully.
+      final watch = Stopwatch()..start();
+      while (true) {
+        final names = await isolateNames();
+        if (!names.contains(ownerName) && !names.contains(syncIsolateName)) {
+          break;
+        }
+
+        if (watch.elapsed > const Duration(seconds: 10)) {
+          fail('Isolates still running after killing owner: $names');
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      }
+    });
   });
+}
+
+/// Opens a PowerSync database and connects to the given endpoint, used to test
+/// the sync isolate being stopped once this isolate exits.
+Future<void> _connectInIsolate((String, String) args) async {
+  final (path, endpoint) = args;
+  final db = PowerSyncDatabase.withFactory(
+    await TestUtils().testFactory(path: path),
+    schema: defaultSchema,
+    logger: Logger.detached('powersync.test'),
+  );
+  await db.connect(
+    connector: TestConnector(
+      () async => PowerSyncCredentials(endpoint: endpoint, token: 'token'),
+    ),
+  );
+  // Keep the isolate alive (the open database and its ports already do, but
+  // be explicit) until it's killed.
+  await Completer<void>().future;
 }
 
 class _UnsendableException implements Exception {

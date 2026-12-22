@@ -4,7 +4,6 @@ import 'dart:convert';
 import 'package:http/http.dart';
 import 'package:logging/logging.dart';
 import 'package:powersync/powersync.dart';
-import 'package:powersync/src/abort_controller.dart';
 import 'package:powersync/src/database/powersync_database.dart';
 import 'package:powersync/src/sync/bucket_storage.dart';
 import 'package:powersync/src/sync/internal_connector.dart';
@@ -194,19 +193,16 @@ final class TestDatabase extends BasePowerSyncDatabase {
   });
 
   @override
-  Future<RemoteStreamingSyncHandle> connectInternal({
+  Future<StreamingSync> openSyncClient({
     required InternalConnector connector,
     required ResolvedSyncOptions options,
     required List<SubscribedStream> initiallyActiveStreams,
-    required Stream<List<SubscribedStream>> activeStreams,
-    required AbortController abort,
-    required Zone asyncWorkZone,
   }) async {
     if (httpClient case final client?) {
       options = options.applyFrom(SyncOptions(httpClient: () => client)).$1;
     }
 
-    final impl = StreamingSyncImplementation(
+    return StreamingSyncImplementation(
       adapter: BucketStorage(this),
       schemaJson: jsonEncode(this.schema),
       options: options,
@@ -218,19 +214,6 @@ final class TestDatabase extends BasePowerSyncDatabase {
       activeSubscriptions: initiallyActiveStreams,
       streamIdleTimeout: syncStreamIdleTimeout,
     );
-    impl.statusUpdates.listen((update) {
-      setStatus(update.applyTo(currentStatus));
-    });
-
-    asyncWorkZone.run(impl.streamingSync);
-    final subscriptions = activeStreams.listen(impl.updateSubscriptions);
-
-    abort.onAbort.then((_) async {
-      subscriptions.cancel();
-      await impl.abort();
-      abort.completeAbort();
-    }).ignore();
-    return impl;
   }
 
   @override

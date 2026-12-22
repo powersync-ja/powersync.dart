@@ -25,6 +25,7 @@ class SyncWorkerHandle implements StreamingSync {
   final StreamController<SyncStatusUpdate> _status =
       StreamController.broadcast();
   final StreamController<String> _diagnostics = StreamController();
+  final Completer<void> _aborted = Completer();
 
   @visibleForTesting
   SyncWorkerHandle({
@@ -162,7 +163,13 @@ class SyncWorkerHandle implements StreamingSync {
 
   @override
   Future<void> abort() async {
-    await _channel.abortSynchronization();
+    if (!_aborted.isCompleted) {
+      _aborted.complete();
+    }
+
+    if (!_channel.isClosed) {
+      await _channel.abortSynchronization();
+    }
   }
 
   @override
@@ -174,8 +181,9 @@ class SyncWorkerHandle implements StreamingSync {
   @override
   Stream<SyncStatusUpdate> get statusUpdates => _status.stream;
 
-  @override
-  Future<void> streamingSync() async {
+  /// Asks the worker to start syncing, completing once it has acknowledged
+  /// that request.
+  Future<void> startSynchronization() async {
     await _channel.startSynchronization(
       database.database.openFactory.path,
       connector,
@@ -184,6 +192,13 @@ class SyncWorkerHandle implements StreamingSync {
       subscriptions,
       options.httpClient != null,
     );
+  }
+
+  @override
+  Future<void> streamingSync() async {
+    await startSynchronization();
+    // The worker keeps syncing until we abort or lose the connection to it.
+    await Future.any([_aborted.future, _channel.closed]);
   }
 
   @override

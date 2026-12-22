@@ -51,7 +51,7 @@ final class ConnectionManager {
   ///
   /// The controller must only be accessed from within a critical section of the
   /// sync mutex.
-  (AbortController, RemoteStreamingSyncHandle)? _abortActiveSync;
+  (AbortController, StreamingSync)? _abortActiveSync;
 
   InternalConnector? _lastConnector;
   ResolvedSyncOptions? _lastOptions;
@@ -141,33 +141,38 @@ final class ConnectionManager {
       final subscriptionsChanged = _subscriptionsChanged = StreamController();
 
       _currentOptions = options;
-      // ignore: invalid_use_of_protected_member
-      final handle = await db.connectInternal(
-        connector: connector,
-        options: options,
-        abort: thisConnectAborter,
-        initiallyActiveStreams: _subscribedStreams,
-        activeStreams: subscriptionsChanged.stream.map((_) {
-          return _subscribedStreams;
-        }),
-        // Run follow-up async tasks in the parent zone, a new one is introduced
-        // while we hold the lock (and async tasks won't hold the sync lock).
-        asyncWorkZone: zone,
-      );
-      _abortActiveSync = (thisConnectAborter, handle);
+      // Run follow-up async tasks in the parent zone, a new one is introduced
+      // while we hold the lock (and async tasks won't hold the sync lock).
+      final client = await zone.run(() {
+        // ignore: invalid_use_of_protected_member
+        return db.openSyncClient(
+          connector: connector,
+          options: options,
+          initiallyActiveStreams: _subscribedStreams,
+        );
+      });
+      _abortActiveSync = (thisConnectAborter, client);
+      zone.run(() {
+        _startSyncClient(
+          client,
+          thisConnectAborter,
+          subscriptionsChanged.stream.map((_) => _subscribedStreams),
+        );
+      });
 
       thisConnectAborter.onCompletion.whenComplete(retryHandler);
-
-      if (devtools.enable) {
-        if (devtools.ExposedPowerSyncDatabase.byDatabase[db]
-            case final exposed?) {
-          handle.diagnostics.listen(exposed.diagnostics.add);
-        }
-      }
     }
 
     // If the sync encounters a failure without being aborted, retry
     retryHandler = Zone.current.bindCallback(() async {
+      if (!thisConnectAborter.aborted) {
+        // Client stopped unexpectedly, wait a bit before retrying.
+        final delay = Completer<void>();
+        final timer = Timer(options.retryDelay, delay.complete);
+        await Future.any([delay.future, thisConnectAborter.onAbort]);
+        timer.cancel();
+      }
+
       _activeGroup.syncConnectMutex.lock(() async {
         _subscriptionsChanged?.close();
         _subscriptionsChanged = null;
@@ -194,6 +199,51 @@ final class ConnectionManager {
       assert(_abortActiveSync == null);
 
       await connectWithSyncLock();
+    });
+  }
+
+  /// Starts a sync client returned by [PowerSyncDatabase.openSyncClient] and
+  /// keeps it running until [abort] is aborted or the client stops on its own.
+  ///
+  /// In both cases, [abort] is completed after the client has been shut down.
+  void _startSyncClient(
+    StreamingSync client,
+    AbortController abort,
+    Stream<List<SubscribedStream>> activeStreams,
+  ) {
+    final statusSubscription = client.statusUpdates.listen((update) {
+      manuallyChangeSyncStatus(update.applyTo(currentStatus));
+    });
+    final streamsSubscription = activeStreams.listen(
+      client.updateSubscriptions,
+    );
+
+    if (devtools.enable) {
+      if (devtools.ExposedPowerSyncDatabase.byDatabase[db]
+          case final exposed?) {
+        client.diagnostics.listen(exposed.diagnostics.add);
+      }
+    }
+
+    final stopped = client.streamingSync().then<void>(
+      (_) {},
+      onError: (Object e, StackTrace s) {
+        if (!abort.aborted) {
+          db.logger.warning('Sync client stopped with an error', e, s);
+        }
+      },
+    );
+
+    Future.any([abort.onAbort, stopped]).whenComplete(() async {
+      await streamsSubscription.cancel();
+      try {
+        await client.abort();
+      } catch (e, s) {
+        db.logger.warning('Could not abort sync client', e, s);
+      } finally {
+        await statusSubscription.cancel();
+        abort.completeAbort();
+      }
     });
   }
 

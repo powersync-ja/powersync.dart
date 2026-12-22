@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
 import 'package:meta/meta.dart';
-import 'package:powersync/src/abort_controller.dart';
 import 'package:powersync/src/sync/bucket_storage.dart';
 import 'package:powersync/src/database/powersync_database.dart';
 import 'package:powersync/src/sync/internal_connector.dart';
@@ -32,16 +31,11 @@ final class WebPowerSyncDatabase extends BasePowerSyncDatabase {
 
   @override
   @internal
-  Future<RemoteStreamingSyncHandle> connectInternal({
+  Future<StreamingSync> openSyncClient({
     required InternalConnector connector,
-    required AbortController abort,
-    required List<SubscribedStream> initiallyActiveStreams,
-    required Stream<List<SubscribedStream>> activeStreams,
-    required Zone asyncWorkZone,
     required ResolvedSyncOptions options,
+    required List<SubscribedStream> initiallyActiveStreams,
   }) async {
-    final storage = BucketStorage(database);
-    StreamingSync sync;
     // Try using a shared worker for the synchronization implementation to avoid
     // duplicating work across tabs.
     try {
@@ -57,7 +51,7 @@ final class WebPowerSyncDatabase extends BasePowerSyncDatabase {
         'Falling back to local sync client instead of using blob worker.',
       );
 
-      sync = await SyncWorkerHandle.start(
+      return await SyncWorkerHandle.start(
         database: this,
         connector: connector,
         options: options.source,
@@ -73,8 +67,8 @@ final class WebPowerSyncDatabase extends BasePowerSyncDatabase {
         'ps_crud',
       ], throttle: options.crudThrottleTime);
 
-      sync = StreamingSyncImplementation(
-        adapter: storage,
+      return StreamingSyncImplementation(
+        adapter: BucketStorage(database),
         schemaJson: jsonEncode(schema),
         connector: connector,
         crudUpdateTriggerStream: crudStream,
@@ -85,20 +79,6 @@ final class WebPowerSyncDatabase extends BasePowerSyncDatabase {
         identifier: database.openFactory.path,
       );
     }
-
-    sync.statusUpdates.listen((event) {
-      setStatus(event.applyTo(currentStatus));
-    });
-    sync.streamingSync();
-
-    final subscriptions = activeStreams.listen(sync.updateSubscriptions);
-
-    abort.onAbort.then((_) async {
-      subscriptions.cancel();
-      await sync.abort();
-      abort.completeAbort();
-    }).ignore();
-    return sync;
   }
 
   /// Takes a read lock, without starting a transaction.

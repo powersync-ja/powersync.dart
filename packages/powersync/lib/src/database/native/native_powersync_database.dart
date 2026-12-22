@@ -4,7 +4,6 @@ import 'dart:isolate';
 import 'package:meta/meta.dart';
 
 import 'package:logging/logging.dart';
-import 'package:powersync/src/abort_controller.dart';
 import 'package:powersync/src/platform_specific/int64.dart';
 import 'package:powersync/src/sync/bucket_storage.dart';
 import 'package:powersync/src/connector.dart';
@@ -16,7 +15,6 @@ import 'package:powersync/src/sync/options.dart';
 import 'package:powersync/src/sync/streaming_sync.dart';
 import 'package:sqlite_async/sqlite_async.dart';
 
-import '../../sync/checkpoint_request.dart';
 import '../../sync/status_update.dart';
 import 'sync_isolate_protocol.dart';
 
@@ -41,158 +39,80 @@ final class NativePowerSyncDatabase extends BasePowerSyncDatabase {
 
   @override
   @internal
-  Future<RemoteStreamingSyncHandle> connectInternal({
+  Future<StreamingSync> openSyncClient({
     required InternalConnector connector,
     required ResolvedSyncOptions options,
     required List<SubscribedStream> initiallyActiveStreams,
-    required Stream<List<SubscribedStream>> activeStreams,
-    required AbortController abort,
-    required Zone asyncWorkZone,
-  }) async {
-    bool triedSpawningIsolate = false;
-    StreamSubscription<void>? activeStreamsSubscription;
-    final receiveMessages = ReceivePort();
-    final receiveUnhandledErrors = ReceivePort();
-    final results = IsolateResultCollection();
-    final receiveExit = ReceivePort();
-    final mutexServer = MutexServer({
-      'sync': group.syncMutex,
-      'crud': group.crudMutex,
-    });
-    final diagnostics = StreamController<String>();
-    // Connector calls currently being handled for the sync isolate, keyed by
-    // their abort token.
-    final pendingConnectorCalls = <int, Completer<void>>{};
+  }) {
+    return _IsolateSyncHandle.spawn(
+      this,
+      connector,
+      options,
+      initiallyActiveStreams,
+    );
+  }
+}
 
-    SyncIsolatePort? initPort;
-    final hasInitPort = Completer<void>();
-    final receivedIsolateExit = Completer<void>();
+/// A [StreamingSync] implementation running in a background isolate.
+///
+/// The isolate is spawned by [_IsolateSyncHandle.spawn], but it only starts
+/// syncing once [streamingSync] is called.
+final class _IsolateSyncHandle implements StreamingSync {
+  final NativePowerSyncDatabase _db;
+  final InternalConnector _connector;
 
-    Future<void> waitForShutdown() async {
-      // Only complete the abortion signal after the isolate shuts down. This
-      // ensures absolutely no trace of this sync iteration remains.
-      if (triedSpawningIsolate) {
-        await receivedIsolateExit.future;
-      }
+  final ReceivePort _receiveMessages = ReceivePort();
+  final ReceivePort _receiveUnhandledErrors = ReceivePort();
+  final ReceivePort _receiveExit = ReceivePort();
+  final IsolateResultCollection _results = IsolateResultCollection();
+  final MutexServer _mutexServer;
+  final StreamController<String> _diagnostics = StreamController();
+  final StreamController<SyncStatusUpdate> _statusUpdates = StreamController();
 
-      // Cleanup
-      results.close();
-      activeStreamsSubscription?.cancel();
-      receiveMessages.close();
-      receiveUnhandledErrors.close();
-      receiveExit.close();
-      diagnostics.close();
-      mutexServer.handleChildIsolateExit();
-      for (final pending in pendingConnectorCalls.values) {
-        pending.complete();
-      }
-      pendingConnectorCalls.clear();
+  /// Connector calls currently being handled for the sync isolate, keyed by
+  /// their abort token.
+  final Map<int, Completer<void>> _pendingConnectorCalls = {};
 
-      abort.completeAbort();
-    }
+  SyncIsolatePort? _isolatePort;
+  final Completer<void> _hasIsolatePort = Completer();
+  final Completer<void> _isolateExited = Completer();
 
-    Future<void> close() async {
-      initPort?.sendClose();
-      await waitForShutdown();
-    }
+  Future<void>? _shutdown;
 
-    Future<void> handleConnectorCall<T>(
-      PortCompleter<T> completer,
-      int abortToken,
-      Future<T> Function(Future<void> abortSignal) body,
-    ) {
-      final abortSignal = pendingConnectorCalls[abortToken] = Completer();
-      return completer.handle(() => body(abortSignal.future)).whenComplete(() {
-        if (pendingConnectorCalls.remove(abortToken) case final signal?) {
-          signal.complete();
-        }
+  _IsolateSyncHandle._(this._db, this._connector)
+    : _mutexServer = MutexServer({
+        'sync': _db.group.syncMutex,
+        'crud': _db.group.crudMutex,
       });
-    }
 
-    Future<void> handleMessage(Object? data) async {
-      final (type, payload) = data as SyncIsolateToClientMessage;
-      switch (type) {
-        case SyncIsolateToClientMessageType.getCredentialsCached:
-          final (completer, abortToken) =
-              payload as (PortCompleter<PowerSyncCredentials?>, int);
-          await handleConnectorCall(completer, abortToken, (abortSignal) async {
-            final token = await connector.authenticator!.getCredentialsCached(
-              abortSignal,
-            );
-            logger.fine('Credentials: $token');
-            return token;
-          });
-        case SyncIsolateToClientMessageType.prefetchCredentials:
-          logger.fine('Refreshing credentials');
-          final (completer, abortToken, invalidate) =
-              payload as (PortCompleter<PowerSyncCredentials?>, int, bool);
+  Logger get _logger => _db.logger;
 
-          await handleConnectorCall(completer, abortToken, (abortSignal) {
-            return connector.authenticator!.prefetchCredentials(
-              invalidate: invalidate,
-              abortSignal: abortSignal,
-            );
-          });
-        case SyncIsolateToClientMessageType.init:
-          final port = initPort = SyncIsolatePort(payload as SendPort);
-          hasInitPort.complete();
+  SyncIsolatePort get _port => _isolatePort!;
 
-          activeStreamsSubscription = activeStreams.listen((streams) {
-            port.sendChangedSubscriptions(streams);
-          });
-        case SyncIsolateToClientMessageType.uploadCrud:
-          final (completer, abortToken) = payload as (PortCompleter<void>, int);
-          await handleConnectorCall(completer, abortToken, (abortSignal) {
-            return connector.uploader!.upload(abortSignal);
-          });
-        case SyncIsolateToClientMessageType.customCheckpointRequest:
-          final (completer, abortToken, clientId, requestId) =
-              payload as (PortCompleter<String?>, int, String, String);
-          await handleConnectorCall(completer, abortToken, (abortSignal) async {
-            return await connector.authenticator!.postCheckpointRequest(
-              clientId,
-              requestId,
-              abortSignal,
-            );
-          });
-        case SyncIsolateToClientMessageType.abortConnectorCall:
-          pendingConnectorCalls.remove(payload as int)?.complete();
-        case SyncIsolateToClientMessageType.statusUpdate:
-          final update = payload as SyncStatusUpdate;
-          if (update.downloadError case final SerializedError e) {
-            update.downloadError = e.recoverError();
-          }
-          if (update.uploadError case final SerializedError e) {
-            update.uploadError = e.recoverError();
-          }
+  static Future<_IsolateSyncHandle> spawn(
+    NativePowerSyncDatabase db,
+    InternalConnector connector,
+    ResolvedSyncOptions options,
+    List<SubscribedStream> initiallyActiveStreams,
+  ) async {
+    final handle = _IsolateSyncHandle._(db, connector);
+    await handle._spawn(options, initiallyActiveStreams);
 
-          setStatus(update.applyTo(currentStatus));
-        case SyncIsolateToClientMessageType.diagnostics:
-          diagnostics.add(payload as String);
-        case SyncIsolateToClientMessageType.log:
-          LogRecord record = payload as LogRecord;
-          logger.log(
-            record.level,
-            record.message,
-            record.error,
-            record.stackTrace,
-          );
-        case SyncIsolateToClientMessageType.mutexAcquire:
-          final (name, id) = payload as (String, int);
-          mutexServer.acquireRequest(initPort!, name, id);
-        case SyncIsolateToClientMessageType.mutexRelease:
-          mutexServer.releaseRequest(payload as int);
-      }
-    }
+    // This isolate owns the sync isolate, so close it when we exit.
+    Isolate.current.addOnExitListener(
+      handle._port.port,
+      response: SyncIsolatePort.closeNotification,
+    );
 
-    // This function is called in a Zone marking the connection lock as locked.
-    // This is used to prevent reentrant calls to the lock (which would be a
-    // deadlock). However, the lock is returned as soon as this function
-    // returns - and handleMessage may run later. So, make sure we run those
-    // callbacks in the parent zone.
-    receiveMessages.listen(asyncWorkZone.bindUnaryCallback(handleMessage));
+    return handle;
+  }
 
-    receiveUnhandledErrors.listen((message) async {
+  Future<void> _spawn(
+    ResolvedSyncOptions options,
+    List<SubscribedStream> initiallyActiveStreams,
+  ) async {
+    _receiveMessages.listen(_handleMessage);
+    _receiveUnhandledErrors.listen((message) {
       // Sample error:
       // flutter: [PowerSync] WARNING: 2023-06-28 16:34:11.566122: Sync Isolate error
       // flutter: [Connection closed while receiving data, #0      IOClient.send.<anonymous closure> (package:http/src/io_client.dart:76:13)
@@ -201,52 +121,192 @@ final class NativePowerSyncDatabase extends BasePowerSyncDatabase {
       // #3      _ForwardingStreamSubscription._handleError (dart:async/stream_pipe.dart:157:13)
       // #4      _HttpClientResponse.listen.<anonymous closure> (dart:_http/http_impl.dart:707:16)
       // ...
-      logger.severe('Sync Isolate error', message);
+      _logger.severe('Sync Isolate error', message);
 
-      // Fatal errors are enabled, so the isolate will exit soon, causing us to
-      // complete the abort controller which will make the db mixin reconnect if
-      // necessary. There's no need to reconnect manually.
+      // Fatal errors are enabled, so the isolate will exit soon, which
+      // completes the pending streamingSync() call. The connection manager
+      // will then reconnect if necessary.
+    });
+    _receiveExit.listen((message) {
+      _logger.fine('Sync Isolate exit');
+      _isolateExited.complete();
     });
 
-    // Don't spawn isolate if this operation was cancelled already.
-    if (abort.aborted) {
-      await waitForShutdown();
-      throw AbortException('connectInternal');
+    final path = _db.database.openFactory.path;
+    try {
+      await Isolate.spawn(
+        _syncIsolate,
+        _PowerSyncDatabaseIsolateArgs(
+          SyncClientPort(_receiveMessages.sendPort),
+          path,
+          options,
+          jsonEncode(_db.schema),
+          _connector.authenticator != null,
+          _connector.uploader != null,
+          initiallyActiveStreams,
+        ),
+        debugName: 'Sync $path',
+        onError: _receiveUnhandledErrors.sendPort,
+        errorsAreFatal: true,
+        onExit: _receiveExit.sendPort,
+      );
+    } catch (_) {
+      _releaseResources();
+      rethrow;
     }
 
-    receiveExit.listen((message) {
-      logger.fine('Sync Isolate exit');
-      receivedIsolateExit.complete();
+    await Future.any([_hasIsolatePort.future, _isolateExited.future]);
+    if (!_hasIsolatePort.isCompleted) {
+      _releaseResources();
+      throw StateError('Sync isolate exited before it was ready.');
+    }
+  }
+
+  Future<void> _handleConnectorCall<T>(
+    PortCompleter<T> completer,
+    int abortToken,
+    Future<T> Function(Future<void> abortSignal) body,
+  ) {
+    final abortSignal = _pendingConnectorCalls[abortToken] = Completer();
+    return completer.handle(() => body(abortSignal.future)).whenComplete(() {
+      if (_pendingConnectorCalls.remove(abortToken) case final signal?) {
+        signal.complete();
+      }
     });
+  }
 
-    // Spawning the isolate can't be interrupted
-    triedSpawningIsolate = true;
-    await Isolate.spawn(
-      _syncIsolate,
-      _PowerSyncDatabaseIsolateArgs(
-        SyncClientPort(receiveMessages.sendPort),
-        database.openFactory.path,
-        options,
-        jsonEncode(schema),
-        connector.authenticator != null,
-        connector.uploader != null,
-      ),
-      debugName: 'Sync ${database.openFactory.path}',
-      onError: receiveUnhandledErrors.sendPort,
-      errorsAreFatal: true,
-      onExit: receiveExit.sendPort,
-    );
-    await hasInitPort.future;
+  Future<void> _handleMessage(Object? data) async {
+    final (type, payload) = data as SyncIsolateToClientMessage;
+    switch (type) {
+      case SyncIsolateToClientMessageType.getCredentialsCached:
+        final (completer, abortToken) =
+            payload as (PortCompleter<PowerSyncCredentials?>, int);
+        await _handleConnectorCall(completer, abortToken, (abortSignal) async {
+          final token = await _connector.authenticator!.getCredentialsCached(
+            abortSignal,
+          );
+          _logger.fine('Credentials: $token');
+          return token;
+        });
+      case SyncIsolateToClientMessageType.prefetchCredentials:
+        _logger.fine('Refreshing credentials');
+        final (completer, abortToken, invalidate) =
+            payload as (PortCompleter<PowerSyncCredentials?>, int, bool);
 
-    // Automatically complete the abort controller once the isolate exits.
-    unawaited(
-      Future.any([
-        abort.onAbort,
-        receivedIsolateExit.future,
-      ]).whenComplete(close),
-    );
+        await _handleConnectorCall(completer, abortToken, (abortSignal) {
+          return _connector.authenticator!.prefetchCredentials(
+            invalidate: invalidate,
+            abortSignal: abortSignal,
+          );
+        });
+      case SyncIsolateToClientMessageType.init:
+        _isolatePort = SyncIsolatePort(payload as SendPort);
+        _hasIsolatePort.complete();
+      case SyncIsolateToClientMessageType.uploadCrud:
+        final (completer, abortToken) = payload as (PortCompleter<void>, int);
+        await _handleConnectorCall(completer, abortToken, (abortSignal) {
+          return _connector.uploader!.upload(abortSignal);
+        });
+      case SyncIsolateToClientMessageType.customCheckpointRequest:
+        final (completer, abortToken, clientId, requestId) =
+            payload as (PortCompleter<String?>, int, String, String);
+        await _handleConnectorCall(completer, abortToken, (abortSignal) async {
+          return await _connector.authenticator!.postCheckpointRequest(
+            clientId,
+            requestId,
+            abortSignal,
+          );
+        });
+      case SyncIsolateToClientMessageType.abortConnectorCall:
+        _pendingConnectorCalls.remove(payload as int)?.complete();
+      case SyncIsolateToClientMessageType.statusUpdate:
+        final update = payload as SyncStatusUpdate;
+        if (update.downloadError case final SerializedError e) {
+          update.downloadError = e.recoverError();
+        }
+        if (update.uploadError case final SerializedError e) {
+          update.uploadError = e.recoverError();
+        }
 
-    return _IsolateSyncHandle(initPort!, results, diagnostics.stream);
+        _statusUpdates.add(update);
+      case SyncIsolateToClientMessageType.diagnostics:
+        _diagnostics.add(payload as String);
+      case SyncIsolateToClientMessageType.log:
+        LogRecord record = payload as LogRecord;
+        _logger.log(
+          record.level,
+          record.message,
+          record.error,
+          record.stackTrace,
+        );
+      case SyncIsolateToClientMessageType.mutexAcquire:
+        final (name, id) = payload as (String, int);
+        _mutexServer.acquireRequest(_port, name, id);
+      case SyncIsolateToClientMessageType.mutexRelease:
+        _mutexServer.releaseRequest(payload as int);
+    }
+  }
+
+  @override
+  Stream<String> get diagnostics => _diagnostics.stream;
+
+  @override
+  Stream<SyncStatusUpdate> get statusUpdates => _statusUpdates.stream;
+
+  @override
+  Future<void> streamingSync() async {
+    final pending = _results.createPending<void>();
+    _port.startSync(pending.completer);
+
+    try {
+      await pending.future;
+    } catch (_) {
+      // If we've asked the isolate to stop, errors caused by it shutting down
+      // before reporting a result are expected.
+      if (_shutdown == null) rethrow;
+    }
+  }
+
+  @override
+  void updateSubscriptions(List<SubscribedStream> streams) {
+    _port.sendChangedSubscriptions(streams);
+  }
+
+  @override
+  Future<Int64> requestCheckpoint() {
+    final pending = _results.createPending<Int64>();
+    _port.requestCheckpoint(pending.completer);
+    return pending.future;
+  }
+
+  @override
+  Future<void> abort() {
+    return _shutdown ??= Future(() async {
+      // Sending to the isolate is a no-op if it has already exited.
+      _port.sendClose();
+      // Only complete after the isolate shuts down. This ensures absolutely no
+      // trace of this sync client remains.
+      await _isolateExited.future;
+      _releaseResources();
+    });
+  }
+
+  void _releaseResources() {
+    _results.close();
+    _receiveMessages.close();
+    _receiveUnhandledErrors.close();
+    _receiveExit.close();
+    _diagnostics.close();
+    _statusUpdates.close();
+    _mutexServer.handleChildIsolateExit();
+    for (final pending in _pendingConnectorCalls.values) {
+      pending.complete();
+    }
+    _pendingConnectorCalls.clear();
+
+    if (_isolatePort case final port?) {
+      Isolate.current.removeOnExitListener(port.port);
+    }
   }
 }
 
@@ -257,6 +317,7 @@ class _PowerSyncDatabaseIsolateArgs {
   final String schemaJson;
   final bool hasAuthenticator;
   final bool hasUploader;
+  final List<SubscribedStream> initiallyActiveStreams;
 
   _PowerSyncDatabaseIsolateArgs(
     this.sPort,
@@ -265,6 +326,7 @@ class _PowerSyncDatabaseIsolateArgs {
     this.schemaJson,
     this.hasAuthenticator,
     this.hasUploader,
+    this.initiallyActiveStreams,
   );
 }
 
@@ -299,28 +361,6 @@ Future<void> _syncIsolate(_PowerSyncDatabaseIsolateArgs args) async {
     return shutdownCompleter.future;
   }
 
-  rPort.listen((message) async {
-    final (type, payload) = message as ClientToSyncIsolateMessage;
-    switch (type) {
-      case ClientToSyncIsolateMessageType.close:
-        shutdown();
-      case ClientToSyncIsolateMessageType.changedSubscriptions:
-        openedStreamingSync?.updateSubscriptions(
-          payload as List<SubscribedStream>,
-        );
-      case ClientToSyncIsolateMessageType.mutexGranted:
-        mutexes.markGranted(payload as int);
-      case ClientToSyncIsolateMessageType.requestCheckpoint:
-        (payload as PortCompleter<Int64>).handle(() async {
-          final sync = openedStreamingSync;
-          if (sync == null) throw disconnected;
-
-          return await sync.requestCheckpoint();
-        });
-    }
-  });
-  sPort.sendInit(rPort.sendPort);
-
   // Is there a way to avoid the overhead if logging is not enabled?
   // This only takes effect in this isolate.
   isolateLogger.level = Level.ALL;
@@ -336,7 +376,7 @@ Future<void> _syncIsolate(_PowerSyncDatabaseIsolateArgs args) async {
   });
 
   runZonedGuarded(
-    () async {
+    () {
       final storage = BucketStorage(database);
       final connectorCalls = _ConnectorCalls(results, sPort);
       final sync = openedStreamingSync = StreamingSyncImplementation(
@@ -352,17 +392,42 @@ Future<void> _syncIsolate(_PowerSyncDatabaseIsolateArgs args) async {
           'ps_crud',
         ], throttle: args.options.crudThrottleTime),
         options: args.options,
+        activeSubscriptions: args.initiallyActiveStreams,
         syncMutex: mutexes.mutex('sync'),
         crudMutex: mutexes.mutex('crud'),
       );
 
-      sync.streamingSync();
       sync.statusUpdates.listen((event) {
         sPort.sendStatusUpdate(event);
       });
       sync.diagnostics.listen((event) {
         sPort.sendDiagnostics(event);
       });
+
+      rPort.listen((message) async {
+        if (message == SyncIsolatePort.closeNotification) {
+          // We can only send primitive types as close notifications, but we
+          // should treat it as a close request.
+          message = (ClientToSyncIsolateMessageType.close, null);
+        }
+
+        final (type, payload) = message as ClientToSyncIsolateMessage;
+        switch (type) {
+          case ClientToSyncIsolateMessageType.startSync:
+            (payload as PortCompleter<void>).handle(sync.streamingSync);
+          case ClientToSyncIsolateMessageType.close:
+            shutdown();
+          case ClientToSyncIsolateMessageType.changedSubscriptions:
+            sync.updateSubscriptions(payload as List<SubscribedStream>);
+          case ClientToSyncIsolateMessageType.mutexGranted:
+            mutexes.markGranted(payload as int);
+          case ClientToSyncIsolateMessageType.requestCheckpoint:
+            (payload as PortCompleter<Int64>).handle(sync.requestCheckpoint);
+        }
+      });
+
+      // Sync is only started once the client sends a startSync message.
+      sPort.sendInit(rPort.sendPort);
     },
     (error, stack) async {
       // Properly dispose the database if an uncaught error occurs.
@@ -373,23 +438,6 @@ Future<void> _syncIsolate(_PowerSyncDatabaseIsolateArgs args) async {
       Error.throwWithStackTrace(error, stack);
     },
   );
-}
-
-final class _IsolateSyncHandle implements RemoteStreamingSyncHandle {
-  final SyncIsolatePort _syncIsolate;
-  final IsolateResultCollection _results;
-
-  @override
-  final Stream<String> diagnostics;
-
-  _IsolateSyncHandle(this._syncIsolate, this._results, this.diagnostics);
-
-  @override
-  Future<Int64> requestCheckpoint() {
-    final pending = _results.createPending<Int64>();
-    _syncIsolate.requestCheckpoint(pending.completer);
-    return pending.future;
-  }
 }
 
 /// Forwards connector calls from the sync isolate to the client, along with
