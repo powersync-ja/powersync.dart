@@ -60,9 +60,10 @@ void main() {
       subscriptions: subscriptions,
     );
     if (applyStatusToDatabase) {
-      handle.statusUpdates.forEach(
+      final subscription = handle.statusUpdates.listen(
         (update) => db.setStatus(update.applyTo(db.currentStatus)),
       );
+      addTearDown(subscription.cancel);
     }
     return handle;
   }
@@ -439,7 +440,7 @@ void main() {
     final b = createWorkerHandle(
       connector: InternalConnector(null, _MockUploader(() async {})),
     );
-    expect(
+    await expectLater(
       b.startSynchronization(),
       throwsA(
         isA<Object>().having(
