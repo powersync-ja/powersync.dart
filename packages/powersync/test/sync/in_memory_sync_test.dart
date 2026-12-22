@@ -596,6 +596,7 @@ void _declareTests(String name, bool bson) {
         await database.waitForFirstSync();
 
         syncService.addLine(checkpoint);
+        await Future<void>.delayed(const Duration(milliseconds: 1));
         syncService.addLine(checkpointComplete(priority: 1));
 
         await expectLater(

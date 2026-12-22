@@ -396,13 +396,13 @@ void main() {
         connector: _ThrowingBackendConnector().toInternal(db),
         options: options,
       );
-      await first.streamingSync();
+      await first.startSynchronization();
       final second = createWorkerHandle(
         connector: _ThrowingBackendConnector().toInternal(db),
         options: options,
         applyStatusToDatabase: false,
       );
-      await second.streamingSync();
+      await second.startSynchronization();
       await pumpEventQueue();
 
       final syncRunner = syncWorker.requestedSyncTasks.values.single;
