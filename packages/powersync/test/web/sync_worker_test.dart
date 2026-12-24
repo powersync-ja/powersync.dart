@@ -141,6 +141,63 @@ void main() {
     expect(syncRunner.connections, isEmpty);
   });
 
+  group('closes its database connection', () {
+    Future<(SyncWorkerHandle, SyncRunner)> connect({
+      SyncOptions options = const SyncOptions(retryDelay: Duration(minutes: 1)),
+    }) async {
+      final handle = createWorkerHandle(
+        connector: _ThrowingBackendConnector().toInternal(db),
+        options: options,
+        applyStatusToDatabase: false,
+      );
+      // The worker sends the first status once it has a database connection.
+      final hasDatabase = handle.statusUpdates.first;
+      await handle.streamingSync();
+      await hasDatabase;
+
+      return (handle, syncWorker.requestedSyncTasks.values.single);
+    }
+
+    test('on disconnect', () async {
+      final (handle, syncRunner) = await connect();
+      final database = syncRunner.database!;
+
+      await handle.abort();
+      await database.closedFuture.timeout(const Duration(seconds: 5));
+      expect(syncRunner.database, isNull);
+    });
+
+    test('when the last client closes', () async {
+      final (handle, syncRunner) = await connect();
+      final database = syncRunner.database!;
+
+      await handle.closeChannel();
+      await database.closedFuture.timeout(const Duration(seconds: 5));
+      expect(syncRunner.database, isNull);
+    });
+
+    test('on reconnect, keeping the previous client', () async {
+      final (first, syncRunner) = await connect();
+      final database = syncRunner.database!;
+
+      // Different parameters make the worker reconnect.
+      final (second, _) = await connect(
+        options: const SyncOptions(
+          retryDelay: Duration(minutes: 1),
+          params: {'changed': true},
+        ),
+      );
+
+      await database.closedFuture.timeout(const Duration(seconds: 5));
+      await pumpEventQueue();
+      expect(syncRunner.database, isNot(same(database)));
+      expect(syncRunner.connections, hasLength(2));
+
+      await first.close();
+      await second.close();
+    });
+  });
+
   test('forwards abort signals for pending requests', () async {
     final didRequestCredentials = Completer<void>();
     final didAbort = Completer<void>();

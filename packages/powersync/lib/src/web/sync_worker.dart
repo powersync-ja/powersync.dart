@@ -193,6 +193,9 @@ class SyncRunner {
   final SerializedSyncStatusUpdate _collectedStatusUpdates =
       SerializedSyncStatusUpdate();
   ConnectedClient? databaseHost;
+
+  /// The connection [sync] uses, opened from the endpoint of [databaseHost].
+  WebSqliteConnection? database;
   final connections = <ConnectedClient, List<SubscribedStream>>{};
   List<SubscribedStream> currentStreams = [];
 
@@ -218,8 +221,7 @@ class SyncRunner {
                 await _requestDatabase(client);
               } else if (reconnect) {
                 // Parameters changed - reconnect.
-                sync?.abort();
-                sync = null;
+                await _stopSync();
                 await _requestDatabase(client);
               } else {
                 reindexSubscriptions();
@@ -230,15 +232,13 @@ class SyncRunner {
             case _RemoveConnection(:final client):
               connections.remove(client);
               if (connections.isEmpty) {
-                await sync?.abort();
-                sync = null;
+                await _stopSync();
               } else if (client == databaseHost) {
                 await _activeClientHasClosed();
               }
             case _DisconnectClient(:final client):
               connections.remove(client);
-              await sync?.abort();
-              sync = null;
+              await _stopSync();
             case _ClientSubscriptionsChanged(
               :final client,
               :final subscriptions,
@@ -255,14 +255,29 @@ class SyncRunner {
 
   Future<void> _activeClientHasClosed() async {
     _logger.info('Remote database closed, finding a new client');
-    await sync?.abort();
-    sync = null;
+    await _stopSync();
 
     final newHost = await _collectActiveClients();
     if (newHost == null) {
       _logger.info('No client remains');
     } else {
       await _requestDatabase(newHost);
+    }
+  }
+
+  /// Aborts [sync] and closes the [database] connection it used, so that the
+  /// worker doesn't keep the database open.
+  Future<void> _stopSync() async {
+    await sync?.abort();
+    sync = null;
+
+    if (database case final database?) {
+      this.database = null;
+      try {
+        await database.close();
+      } catch (e, s) {
+        _logger.warning('Could not close database connection', e, s);
+      }
     }
   }
 
@@ -330,10 +345,14 @@ class SyncRunner {
     ));
     _logger.info('Sync setup: Has database, starting sync!');
     databaseHost = client;
+    this.database = database;
 
     database.closedFuture.then((_) {
-      _logger.fine('Detected closed client');
-      client.markClosed();
+      // Closing the connection in _stopSync doesn't mean the client is gone.
+      if (identical(this.database, database)) {
+        _logger.fine('Detected closed client');
+        client.markClosed();
+      }
     });
 
     final tables = ['ps_crud'];
