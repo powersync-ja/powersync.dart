@@ -20,7 +20,7 @@ Ensure you have [melos](https://melos.invertase.dev/~melos-latest/getting-starte
 
 First check out [the integration guide](https://docs.powersync.co/integration-guides/supabase-+-powersync) for [PowerSync](https://powersync.co/) and [Supabase](https://supabase.io/).
 
-Before you proceed, we assume that you have already signed up for free accounts with both Supabase and PowerSync. If you haven't signed up for a **PowerSync account** yet, [click here](https://accounts.journeyapps.com/portal/free-trial?powersync=true) (and if you haven't signed up for **Supabase** yet, [click here](https://supabase.com/dashboard/sign-up)). We also assume that you already have Flutter set up.
+Before you proceed, we assume that you have already signed up for free accounts with both Supabase and PowerSync. If you haven't signed up for a **PowerSync account** yet, [click here](https://accounts.powersync.com/portal/powersync-signup) (and if you haven't signed up for **Supabase** yet, [click here](https://supabase.com/dashboard/sign-up)). We also assume that you already have Flutter set up.
 
 Next up we will follow these steps:
 
@@ -77,7 +77,7 @@ create publication powersync for table activity, attachment, board, card, checkl
 
 We need to connect PowerSync to the Supabase Postgres database:
 
-- In the [PowerSync dashboard](https://powersync.journeyapps.com/) project tree, click on _"Create new instance"_.
+- In the [PowerSync dashboard](https://dashboard.powersync.com/) project tree, click on _"Create new instance"_.
 
 - Give your instance a name, such as _"Trello Clone"_.
 
