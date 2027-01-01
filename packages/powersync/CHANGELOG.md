@@ -2,6 +2,8 @@
 
 - Fix `getUploadQueueStats(includeSize: true)` reporting 20 bytes per entry instead of the size of the
   queued data ([#519](https://github.com/powersync-ja/powersync.dart/issues/519)).
+- Web: Close the database connection opened by the shared sync worker when syncing stops, so that the
+  database can be deleted after `close()` ([#512](https://github.com/powersync-ja/powersync.dart/issues/512)).
 
 ## 2.6.5
 
